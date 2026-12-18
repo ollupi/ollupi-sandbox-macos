@@ -1,4 +1,4 @@
-module github.com/0xfakeSpike/ollupi-sandbox-macos
+module github.com/ollupi/ollupi-sandbox-macos
 
 go 1.26.0
 

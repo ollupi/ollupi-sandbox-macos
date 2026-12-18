@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/0xfakeSpike/ollupi-sandbox-macos/sandbox"
+	"github.com/ollupi/ollupi-sandbox-macos/sandbox"
 )
 
 type config struct {

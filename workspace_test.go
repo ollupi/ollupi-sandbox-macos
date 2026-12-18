@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/0xfakeSpike/ollupi-sandbox-macos/sandbox"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/ollupi/ollupi-sandbox-macos/sandbox"
 )
 
 func TestWorkspaceBridgeAuthenticatesAndProtectsTheStore(t *testing.T) {
