@@ -196,3 +196,56 @@ func TestManagedRunnerConfinesWorkspaceRequests(t *testing.T) {
 		t.Fatalf("managed command returned %+v, %v", result, err)
 	}
 }
+
+func TestCommandStreamPreservesExitAndStdin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("managed workspaces use macOS Seatbelt")
+	}
+	bridge, err := newWorkspaceBridge(config{Workspace: t.TempDir()}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bridge.close)
+	key := workspaceEnvironment{User: "admin", ID: "job"}
+	box, err := bridge.open(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(bridge)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, server.URL+workspaceRoute+"command", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer test"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	root := box.Roots()[0]
+	req := workspaceRequest{workspaceEnvironment: key, Interactive: true, Command: sandbox.Command{Program: "/bin/sh", Args: []string{"-c", "read v; echo $v; exit 9"}, Cwd: root, Roots: []string{root}, Timeout: 5 * time.Second}}
+	if err = wsjson.Write(ctx, conn, req); err != nil {
+		t.Fatal(err)
+	}
+	var output string
+	for {
+		var f workspaceFrame
+		if err = wsjson.Read(ctx, conn, &f); err != nil {
+			t.Fatal(err)
+		}
+		if f.Failure != nil {
+			t.Fatal(f.Failure)
+		}
+		switch f.Kind {
+		case "ready":
+			if err = wsjson.Write(ctx, conn, workspaceFrame{Kind: "stdin", Data: []byte("verified\n")}); err != nil {
+				t.Fatal(err)
+			}
+		case "stdout":
+			output += string(f.Data)
+		case "exit":
+			if f.Exit != 9 || strings.TrimSpace(output) != "verified" {
+				t.Fatalf("unexpected exit %d, %q", f.Exit, output)
+			}
+			return
+		}
+	}
+}

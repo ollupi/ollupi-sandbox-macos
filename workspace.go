@@ -46,6 +46,7 @@ type workspaceRequest struct {
 	Data                    []byte
 	Mode                    fs.FileMode
 	Command                 sandbox.Command
+	Interactive             bool `json:",omitempty"`
 	Terminal                sandbox.TerminalSpec
 }
 
@@ -222,7 +223,7 @@ func (b *workspaceBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method == http.MethodGet && (action == "start" || (action == "terminal" && b.allowTerminal)) {
+	if r.Method == http.MethodGet && (action == "command" || action == "start" || (action == "terminal" && b.allowTerminal)) {
 		b.stream(w, r, action)
 		return
 	}
@@ -291,11 +292,12 @@ func (b *workspaceBridge) call(ctx context.Context, action string, req workspace
 	switch action {
 	case "open":
 		return struct {
-			Roots       []string
-			Summary     string
-			Terminal    bool
-			CanEscalate bool
-		}{box.Roots(), box.Summary(), b.allowTerminal, b.allowHostAccess && box.CanEscalate()}, nil
+			Roots          []string
+			Summary        string
+			Terminal       bool
+			CanEscalate    bool
+			CommandStreams bool
+		}{box.Roots(), box.Summary(), b.allowTerminal, b.allowHostAccess && box.CanEscalate(), true}, nil
 	case "cloneRepository":
 		return nil, b.cloneRepository(ctx, box, req)
 	case "run":
@@ -482,6 +484,11 @@ func (b *workspaceBridge) stream(w http.ResponseWriter, r *http.Request, action 
 			err = confinedCommand(ctx, box, req.Command)
 		}
 	}
+	if action == "command" && req.Command.Timeout > 0 {
+		var done context.CancelFunc
+		ctx, done = context.WithTimeout(ctx, req.Command.Timeout)
+		defer done()
+	}
 	var child io.ReadWriteCloser
 	var terminal sandbox.Terminal
 	if err == nil {
@@ -505,9 +512,22 @@ func (b *workspaceBridge) stream(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	close(ready)
+	if action == "command" && !req.Interactive {
+		if stdin, ok := child.(interface{ CloseInput() error }); ok {
+			_ = stdin.CloseInput()
+		}
+	}
 	go readWorkspaceInput(ctx, stop, conn, child, terminal)
 	_, _ = io.Copy(workspaceStreamWriter{ctx, conn, "stdout", ready}, child)
 	frame := workspaceFrame{Kind: "exit"}
+	if action == "command" && ctx.Err() == nil {
+		if task, ok := child.(interface{ WaitExit() int }); ok {
+			frame.Exit = task.WaitExit()
+		} else {
+			failure := workspaceError(errors.ErrUnsupported)
+			frame.Failure = &failure
+		}
+	}
 	if terminal != nil && ctx.Err() == nil {
 		code, err := terminal.Wait()
 		frame.Exit = code
@@ -530,6 +550,10 @@ func readWorkspaceInput(ctx context.Context, stop context.CancelFunc, conn *webs
 			return
 		}
 		switch frame.Kind {
+		case "eof":
+			if stdin, ok := child.(interface{ CloseInput() error }); ok {
+				_ = stdin.CloseInput()
+			}
 		case "stdin":
 			if _, err := child.Write(frame.Data); err != nil {
 				return

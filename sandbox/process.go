@@ -203,18 +203,36 @@ func (s *Sandbox) Start(ctx context.Context, c Command, stderr io.Writer) (Proce
 type process struct {
 	io.ReadCloser
 	io.WriteCloser
-	cmd  *exec.Cmd
-	tag  string
-	stop func()
-	once sync.Once
+	cmd      *exec.Cmd
+	tag      string
+	stop     func()
+	once     sync.Once
+	waitOnce sync.Once
 }
+
+func (p *process) CloseInput() error { return p.WriteCloser.Close() }
+
+// WaitExit is called after stdout has drained. A concurrent disconnect
+// still closes the process group and unblocks Wait.
+func (p *process) WaitExit() int {
+	p.wait()
+	p.Close()
+	if ps := p.cmd.ProcessState; ps != nil {
+		if n, _, ok := exitSignal(ps); ok {
+			return 128 + n
+		}
+		return ps.ExitCode()
+	}
+	return -1
+}
+func (p *process) wait() { p.waitOnce.Do(func() { _ = p.cmd.Wait() }) }
 
 func (p *process) Close() error {
 	p.once.Do(func() {
 		p.WriteCloser.Close()
 		ended := make(chan struct{})
 		go func() {
-			p.cmd.Wait()
+			p.wait()
 			close(ended)
 		}()
 		select {
